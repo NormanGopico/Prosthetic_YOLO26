@@ -129,7 +129,14 @@ def is_lfs_pointer(path):
         return False
 
 
-def pick_weights():
+def pick_weights(explicit=None):
+    """Returns (path, is_custom). A --weights path wins; otherwise the first real file in WEIGHT_CANDIDATES."""
+    if explicit:
+        if not os.path.exists(explicit):
+            raise SystemExit(f"[CRITICAL ERROR] --weights file not found: {explicit}")
+        if is_lfs_pointer(explicit):
+            raise SystemExit(f"[CRITICAL ERROR] --weights '{explicit}' is a Git LFS placeholder. Run 'git lfs pull' first.")
+        return os.path.abspath(explicit), True
     for path in WEIGHT_CANDIDATES:
         if not os.path.exists(path):
             continue
@@ -169,6 +176,8 @@ def parse_args():
                         help="Skip the visual camera picker and use default/CLI indices")
     parser.add_argument("--max-cameras", type=int, default=MAX_CAMERA_PROBE,
                         help=f"Max camera indices to scan (default: {MAX_CAMERA_PROBE})")
+    parser.add_argument("--weights", default=None,
+                        help="Path to a .pt file to use instead of the default weight search")
     return parser.parse_args()
 
 
@@ -506,7 +515,7 @@ def main():
     print("MULTIMODAL PROSTHETIC VISION - HEAD PICKS, PALM CONFIRMS")
     print("=" * 65)
 
-    model_weights, is_custom = pick_weights()
+    model_weights, is_custom = pick_weights(args.weights)
     if is_custom:
         print(f"[INFO] Loading custom weights: '{os.path.relpath(model_weights, SCRIPT_DIR)}'")
         model = YOLO(model_weights)

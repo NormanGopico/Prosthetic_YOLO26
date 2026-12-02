@@ -49,7 +49,7 @@ Delimitations you must respect (the panel already rejected adding these):
 | `Prosthetic_YOLO26-main/` | Older download of the same repo, placeholders only. |
 | `benchmark_logs/`, `recordings/` | CSV logs `[l]` and MP4s `[v]`. |
 
-Run: `python test_live_camera.py` (camera picker: 1st click = head, 2nd = palm, `[n]` = no palm), or `--head 0 --palm 1` (`--palm -1` = no palm).
+Run: `python test_live_camera.py` (camera picker: 1st click = head, 2nd = palm, `[n]` = no palm), or `--head 0 --palm 1` (`--palm -1` = no palm). `--weights path/to/file.pt` uses a specific model instead of the default search. In the repo, our v1 models are `runs/detect/v1_baseline_yolo26s/weights/best.pt` and `..._yolo26n/...`.
 
 Live keys: `[0-9]` mock-force an object · `[r]` reset + release held grip · `[m]` DUAL / SINGLE · `[c]` change cameras · `[s]` swap head/palm · `[v]` record video · `[d]` show non-thesis detections · `[l]` CSV log · `[q]` quit.
 
