@@ -28,8 +28,8 @@ from pipeline_logic import (
     should_run_palmar_yolo,
 )
 
-# Class IDs of the combined YOLO26n model (dataset_combined/data.yaml)
-KEY, WALLET, BOTTLE, CAN, BOOK, PHONE, FORK, SPOON, PENCIL, APPLE = range(10)
+# Class IDs in MODEL_CLASS_ORDER
+KEY, WALLET, BOTTLE, CAN, BOOK, PHONE, UTENSIL, PENCIL, APPLE, POUF = range(10)
 
 PALM_NEAR = {"object_present": True, "occupancy_ratio": 0.2, "roi_bbox": (0, 0, 1, 1), "centroid": (0, 0)}
 PALM_EMPTY = {"object_present": False, "occupancy_ratio": 0.0, "roi_bbox": (0, 0, 1, 1), "centroid": None}
@@ -90,11 +90,12 @@ def run_tests():
         CAN:    (3, "MEDIUM_WRAP", 110, "Can"),
         BOOK:   (2, "PARALLEL_EXTENSION", 55, "Book"),
         PHONE:  (2, "PARALLEL_EXTENSION", 50, "Smartphone"),
-        FORK:   (4, "TRIPOD_GRASP", 35, "Fork"),
-        SPOON:  (4, "TRIPOD_GRASP", 35, "Spoon"),
+        UTENSIL: (4, "TRIPOD_GRASP", 35, "Spoon/Fork"),
         PENCIL: (4, "TRIPOD_GRASP", 40, "Pencil"),
         APPLE:  (1, "POWER_SPHERE", 115, "Apple"),
+        POUF:   (1, "POWER_SPHERE", 115, "Bath Pouf"),
     }
+    assert len(expected) == len(MODEL_CLASS_ORDER) == len(pl.GRIP_SPECS) == 10
     for cls_id, (gid, gtype, angle, name) in expected.items():
         res = resolve_grip_command(T(cls_id, 0.92))
         assert (res["grip_id"], res["grip_type"], res["servo_angle"], res["target_name"]) == (gid, gtype, angle, name), \
@@ -104,20 +105,43 @@ def run_tests():
     # ------------------------------------------------------------------
     # Test 4: Mapping follows whatever class order the model has
     # ------------------------------------------------------------------
-    shuffled = {0: "apple", 1: "Book", 2: "bottle", 3: "can", 4: "fork",
-                5: "keys", 6: "pencil", 7: "smartphone", 8: "spoon", 9: "wallet"}
+    shuffled = {0: "apple", 1: "Book", 2: "bottle", 3: "can", 4: "bath_pouf",
+                5: "keys", 6: "pencil", 7: "smartphone", 8: "utensil", 9: "wallet"}
     info = configure_grip_mapping(shuffled)
     assert info["mapped"] == 10 and info["missing_objects"] == []
     assert GRIP_MAPPING[0]["name"] == "Apple" and GRIP_MAPPING[5]["grip_type"] == "LATERAL_PINCH"
 
-    coco_like = {0: "person", 39: "bottle", 42: "fork", 44: "spoon", 47: "apple", 67: "cell phone", 73: "book"}
+    coco_like = {0: "person", 39: "bottle", 42: "fork", 44: "spoon", 47: "apple", 49: "orange", 67: "cell phone", 73: "book"}
     info = configure_grip_mapping(coco_like)
     assert 0 not in GRIP_MAPPING, "COCO 'person' must not get a grip"
     assert GRIP_MAPPING[67]["name"] == "Smartphone" and GRIP_MAPPING[39]["grip_type"] == "MEDIUM_WRAP"
-    assert set(info["missing_objects"]) == {"Keys", "Wallet", "Can", "Pencil"}
+    assert set(info["missing_objects"]) == {"Keys", "Wallet", "Can", "Pencil", "Bath Pouf"}
     assert pl.filter_grip_detections([det(0, 0.99, 320, 240), det(39, 0.9, 100, 100)]) == [det(39, 0.9, 100, 100)]
 
+    assert 49 not in GRIP_MAPPING, "orange must not get a grip (round fruit = apple only)"
+
+    # COCO fork (42) and spoon (44) are one object: merged IDs, so head + palm agree
+    merged = pl.filter_grip_detections([det(42, 0.9, 320, 240), det(44, 0.9, 100, 100)])
+    assert [m[5] for m in merged] == [42, 42]
+    head_fork = select_target_object(merged[:1], width, height)
+    palm_spoon = select_target_object(merged[1:], width, height)
+    both = arbitrate_dual_camera(head_fork, palm_spoon, PALM_NEAR)
+    assert both["status"] == "CONFIRMED_BOTH" and both["target_name"] == "Spoon/Fork"
+    # The lock does not treat fork <-> spoon flicker as a switch
+    lock = TargetLock(switch_frames=3, lost_frames=2)
+    for raw_id in (42, 44, 42, 44):
+        out = lock.update(pl.filter_grip_detections([det(raw_id, 0.9, 320, 240)]), width, height)
+    assert out["locked"] and out["class_id"] == 42
+
+    # Aliases
+    for alias in ("bath_pouf", "bath pouf", "Shower-Puff", "shower pouf", "loofah", "bath sponge"):
+        assert pl.grip_spec_for_name(alias)["name"] == "Bath Pouf", alias
+    for alias in ("tablet", "iPad", "cell phone"):
+        assert pl.grip_spec_for_name(alias)["name"] == "Smartphone", alias
+    assert pl.grip_spec_for_name("orange") is None and pl.grip_spec_for_name("pen") is None
+
     configure_grip_mapping(MODEL_CLASS_ORDER)  # restore default
+    assert pl.CANONICAL_CLASS_ID == {i: i for i in range(10)}
     print("[PASS] Test 4: Grips follow the model's own class names; 'person' is ignored.")
 
     # ------------------------------------------------------------------
@@ -191,9 +215,9 @@ def run_tests():
     d = arbitrate_dual_camera(None, None, None)
     assert d["status"] == "NO_TARGET" and d["grip_id"] == 0
 
-    # Fork vs spoon: strict mode = mismatch, grip mode = agree (same tripod grip)
-    assert arbitrate_dual_camera(T(FORK, 0.9), T(SPOON, 0.9), PALM_NEAR)["status"] == "MISMATCH"
-    assert arbitrate_dual_camera(T(FORK, 0.9), T(SPOON, 0.9), PALM_NEAR, agree_on="grip")["status"] == "CONFIRMED_BOTH"
+    # Keys vs wallet: strict mode = mismatch, grip mode = agree (same lateral pinch)
+    assert arbitrate_dual_camera(T(KEY, 0.9), T(WALLET, 0.9), PALM_NEAR)["status"] == "MISMATCH"
+    assert arbitrate_dual_camera(T(KEY, 0.9), T(WALLET, 0.9), PALM_NEAR, agree_on="grip")["status"] == "CONFIRMED_BOTH"
     print("[PASS] Test 7: Agree -> grip; disagree / palm unsure -> STANDBY; head unclear -> palm takes over.")
 
     # ------------------------------------------------------------------

@@ -112,8 +112,8 @@ WEIGHT_CANDIDATES = [
                  "combined_yolo26n", "weights", "best.pt"),
 ]
 # COCO-pretrained stand-ins used until the custom 10-class model is ready, tried in order.
-# They know Bottle, Smartphone ("cell phone"), Book, Apple, Fork and Spoon - not Keys,
-# Wallet, Can or Pencil. Ultralytics downloads "yolo26s.pt" (~20 MB) the first time.
+# They know Bottle, Smartphone ("cell phone"), Book, Apple and Spoon/Fork - not Keys,
+# Wallet, Can, Pencil or Bath Pouf. Ultralytics downloads "yolo26s.pt" (~20 MB) the first time.
 # If FPS drops below ~10 on a laptop without a GPU, put "yolo26n.pt" first instead.
 STAND_IN_MODELS = ["yolo26s.pt", os.path.join(SCRIPT_DIR, "yolov8n.pt")]
 
@@ -409,13 +409,16 @@ def parse_raw_detections(result):
     return dets
 
 
-def draw_label(img, text, x, y, color, scale=0.55, thickness=1):
-    """Label on a filled background above (x, y); moves inside the box near the top edge."""
+def draw_label(img, text, x, y, color, scale=0.55, thickness=1, min_top=26):
+    """
+    Label on a filled background above (x, y). Near the top edge it moves inside the box,
+    below the camera title strip (min_top), so the title never covers it.
+    """
     (tw, th), base = cv2.getTextSize(text, FONT, scale, thickness)
     pad = 4
     top = y - th - base - 2 * pad
-    if top < 0:
-        top = y + 2
+    if top < min_top:
+        top = max(y + 2, min_top)
     x = max(0, min(x, img.shape[1] - tw - 2 * pad))
     cv2.rectangle(img, (x, top), (x + tw + 2 * pad, top + th + base + 2 * pad), color, -1)
     luminance = 0.114 * color[0] + 0.587 * color[1] + 0.299 * color[2]
