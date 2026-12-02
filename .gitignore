@@ -13,3 +13,13 @@ Thumbs.db
 .DS_Store
 .venv_gpu/
 archived_datasets/
+
+# Disambiguation test outputs & COCO stand-in weights
+benchmark_logs/
+recordings/
+yolo26s.pt
+yolov8n.pt
+
+# Local downloader output and editor scratch file
+/images/
+/tempCodeRunnerFile.py
