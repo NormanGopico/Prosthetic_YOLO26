@@ -10,15 +10,15 @@ REPO_ROOT = os.path.dirname(ROOT)
 DATA = os.path.join(ROOT, "dataset_thesis")
 ANN_DIR = os.path.join(DATA, "annotations")
 
-# Must match MODEL_CLASS_ORDER in pipeline_logic.py
+# Default class order used by dataset export and the live mock controls.
 CLASSES = ["key", "wallet", "bottle", "can", "book",
            "smartphone", "utensil", "pencil", "apple", "bath_pouf"]
 
 # fine label -> thesis class. None = hard negative (kept as background, no box exported).
 FINE_TO_CLASS = {
     "key": "key", "wallet": "wallet", "bottle": "bottle", "can": "can", "book": "book",
-    "phone": "smartphone", "tablet": "smartphone",
-    "fork": "utensil", "spoon": "utensil",
+    "phone": "smartphone", "tablet": "smartphone", "smartphone": "smartphone",
+    "fork": "utensil", "spoon": "utensil", "utensil": "utensil",
     "pencil": "pencil", "apple": "apple", "bath_pouf": "bath_pouf",
     # hard negatives
     "orange": None, "peach": None, "pen": None, "remote": None, "mug": None,

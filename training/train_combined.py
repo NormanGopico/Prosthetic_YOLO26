@@ -9,7 +9,7 @@ def main():
         imgsz=640,
         batch=16,
         name="combined_yolo26n",
-        exist_ok=True
+        exist_ok=False
     )
 
 if __name__ == "__main__":

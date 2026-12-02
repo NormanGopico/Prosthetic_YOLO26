@@ -64,6 +64,10 @@ def main():
     ap.add_argument("--palm", type=int, default=None)
     args = ap.parse_args()
 
+    if args.head is not None and args.head == args.palm:
+        ap.error("Choose different head and palm camera indices.")
+    if args.head_tag == args.palm_tag:
+        ap.error("Choose different head and palm tags.")
     out = os.path.join(DATA, "own")
     os.makedirs(out, exist_ok=True)
     csv_path = os.path.join(out, "captures.csv")
@@ -116,6 +120,8 @@ def main():
             key = cv2.waitKey(1) & 0xFF
             now = time.time()
             want = key == ord(" ") or (auto and now - last_t > AUTO_GAP)
+            if key == ord("q") or cv2.getWindowProperty("Capture", cv2.WND_PROP_VISIBLE) < 1:
+                break
             if want:
                 last_t = now
                 for tag, fr in frames.items():
@@ -126,20 +132,20 @@ def main():
                     if tag in last and float(np.abs(th - last[tag]).mean()) < CHANGE_MIN:
                         note = f"{tag}: same view, move something"
                         continue
-                    last[tag] = th
                     folder = os.path.join(out, args.split, args.session, tag)
                     os.makedirs(folder, exist_ok=True)
                     stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
                     path = os.path.join(folder, f"{args.session}_{tag}_{CHOICES[obj]}_{stamp}.jpg")
-                    cv2.imwrite(path, fr, [cv2.IMWRITE_JPEG_QUALITY, 95])
+                    if not cv2.imwrite(path, fr, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+                        note = f"{tag}: could not save image"
+                        continue
+                    last[tag] = th
                     writer.writerow({"file": os.path.relpath(path, DATA).replace("\\", "/"), "split": args.split,
                                      "session": args.session, "camera": tag, "object": CHOICES[obj], "multi": int(multi),
                                      "background": args.background, "time": stamp, "blur": f"{sharp:.0f}"})
                     log.flush()
                     counts[(tag, CHOICES[obj])] = counts.get((tag, CHOICES[obj]), 0) + 1
                     note = "saved"
-            if key == ord("q"):
-                break
             if key == ord("n"):
                 obj = (obj + 1) % len(CHOICES)
             elif key == ord("m"):

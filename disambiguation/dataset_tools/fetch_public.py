@@ -88,7 +88,7 @@ def iou(a, b):
     if w <= 0 or h <= 0:
         return 0.0
     i = w * h
-    return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i + 1e-9)
+    return i / ((a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - i)
 
 
 def merge_boxes(boxes):
@@ -97,7 +97,8 @@ def merge_boxes(boxes):
     for b in sorted(boxes, key=lambda b: b["origin"] != "lvis"):
         if b["xyxy"][2] - b["xyxy"][0] < 0.003 or b["xyxy"][3] - b["xyxy"][1] < 0.003:
             continue
-        if not b["group"] and any(iou(b["xyxy"], o["xyxy"]) > 0.6 for o in out if not o["group"]):
+        if not b["group"] and any(b["fine"] == o["fine"] and iou(b["xyxy"], o["xyxy"]) > 0.6
+                                for o in out if not o["group"]):
             continue
         out.append(b)
     return out

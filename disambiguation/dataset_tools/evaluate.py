@@ -14,7 +14,6 @@ import json
 import os
 import sys
 
-import cv2
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -23,15 +22,14 @@ from fetch_public import RAW, iou
 
 sys.path.insert(0, ROOT)
 import pipeline_logic as pl
+from pipeline_logic import CONF_THRESHOLD as LIVE, FRAME_HEIGHT, FRAME_WIDTH, YOLO_CONF as CONF
 
-CONF = 0.45     # live app's YOLO_CONF
-LIVE = 0.80     # thesis rule
 SPEC_TO_CLASS = {pl.grip_spec_for_name(c)["name"]: c for c in CLASSES}
 
 
 def to_class(name):
     spec = pl.grip_spec_for_name(name)
-    return SPEC_TO_CLASS[spec["name"]] if spec else None
+    return SPEC_TO_CLASS.get(spec["name"]) if spec else None
 
 
 def load_set(which, only="coco_,oiv_"):
@@ -47,73 +45,116 @@ def load_set(which, only="coco_,oiv_"):
                 c, x, y, w, h = map(float, l.split())
                 gts.append((CLASSES[int(c)], [x - w / 2, y - h / 2, x + w / 2, y + h / 2]))
             items.append({"path": p, "gt": gts, "camera": "public"})
-    else:
+    elif which == "own_test":
         for l in open(os.path.join(RAW, "own_reviewed.jsonl"), encoding="utf-8"):
             r = json.loads(l)
             if r["split"] == "test":
                 items.append({"path": os.path.normpath(os.path.join(DATA, r["file"])), "camera": r["camera"],
-                              "gt": [(FINE_TO_CLASS[b["fine"]], b["xyxy"]) for b in r["boxes"] if FINE_TO_CLASS[b["fine"]]]})
+                              "gt": [(FINE_TO_CLASS[b["fine"]], b["xyxy"]) for b in r["boxes"] if not b.get("group") and FINE_TO_CLASS[b["fine"]]]})
+    else:
+        raise ValueError(f"Unknown evaluation set: {which!r}")
     return items
 
 
 def ap50(scored, n):
-    if not n or not scored:
-        return float("nan") if not n else 0.0
-    scored = sorted(scored, reverse=True)
-    tp = np.cumsum([t for _, t in scored])
-    prec = tp / np.arange(1, len(scored) + 1)
-    rec = tp / n
-    prec = np.maximum.accumulate(prec[::-1])[::-1]
-    return float(np.trapezoid(np.interp(np.linspace(0, 1, 101), np.r_[0, rec, rec[-1] + 1e-6, 1], np.r_[prec[0], prec, 0, 0]),
-                              np.linspace(0, 1, 101)))
+    """101-point interpolated AP at IoU 0.50."""
+    if not n:
+        return float("nan")
+    if not scored:
+        return 0.0
+    ranked = sorted(scored, key=lambda row: row[0], reverse=True)
+    tp = np.cumsum([matched for _, matched in ranked])
+    precision = tp / np.arange(1, len(ranked) + 1)
+    precision = np.maximum.accumulate(precision[::-1])[::-1]
+    indices = np.searchsorted(tp / n, np.linspace(0, 1, 101))
+    return float(np.append(precision, 0.0)[indices].mean())
 
 
-def run(model, items, imgsz):
-    names = {i: to_class(n) for i, n in model.names.items()}
-    n_gt, scored, tp, fp, high, ok_img = (collections.Counter() for _ in range(6))
+def match_confusion(truth, detections):
+    """Pair boxes one-to-one by descending IoU, independent of class."""
+    overlaps = []
+    for i, (_, expected) in enumerate(truth):
+        for j, (_, _, predicted) in enumerate(detections):
+            overlap = iou(expected, predicted)
+            if overlap >= 0.5:
+                overlaps.append((overlap, i, j))
+    pairs = {}
+    used = set()
+    for _, i, j in sorted(overlaps, key=lambda row: -row[0]):
+        if i not in pairs and j not in used:
+            pairs[i] = j
+            used.add(j)
+    counts = collections.Counter(
+        (name, detections[pairs[i]][1] if i in pairs else "missed")
+        for i, (name, _) in enumerate(truth)
+    )
+    counts.update(("background", name) for j, (_, name, _) in enumerate(detections) if j not in used)
+    return counts
+
+
+def target_selected(truth, detections):
+    """Score the actual closest instance with the live head-only grip gate."""
+    def distance(box):
+        x1, y1, x2, y2 = box
+        return (((x1 + x2) / 2 - 0.5) * FRAME_WIDTH) ** 2 + (((y1 + y2) / 2 - 0.5) * FRAME_HEIGHT) ** 2
+
+    expected_class, expected_box = min(truth, key=lambda row: distance(row[1]))
+    pick = pl.select_target_object(
+        [[x1 * FRAME_WIDTH, y1 * FRAME_HEIGHT, x2 * FRAME_WIDTH, y2 * FRAME_HEIGHT, score, CLASSES.index(name)]
+         for score, name, (x1, y1, x2, y2) in detections],
+        FRAME_WIDTH, FRAME_HEIGHT,
+    )
+    if pick is None or pick["confidence"] < LIVE or CLASSES[pick["class_id"]] != expected_class:
+        return False
+    x1, y1, x2, y2 = pick["bbox"]
+    return iou(expected_box, [x1 / FRAME_WIDTH, y1 / FRAME_HEIGHT, x2 / FRAME_WIDTH, y2 / FRAME_HEIGHT]) >= 0.5
+
+
+def run(model, items, imgsz, device=None):
+    model_names = model.names
+    names = {i: to_class(n) for i, n in (model_names.items() if isinstance(model_names, dict) else enumerate(model_names))}
+    n_gt, tp, fp, high = (collections.Counter() for _ in range(4))
     scored = collections.defaultdict(list)
     conf_m = collections.Counter()
     sel_ok = sel_n = 0
     for it in items:
-        res = model.predict(it["path"], conf=0.01, imgsz=imgsz, verbose=False, device=0)[0]
+        res = model.predict(it["path"], conf=0.001, imgsz=imgsz, verbose=False, device=device)[0]
         det = sorted(((float(b.conf[0]), names[int(b.cls[0])], b.xyxyn[0].tolist()) for b in res.boxes
-                      if names[int(b.cls[0])]), key=lambda d: -d[0])
+                      if names.get(int(b.cls[0]))), key=lambda d: -d[0])
         for c, _ in it["gt"]:
             n_gt[c] += 1
         used = set()
-        for s, c, b in det:
-            j = max((k for k, (gc, gb) in enumerate(it["gt"]) if gc == c and k not in used and iou(gb, b) >= 0.5),
-                    key=lambda k: iou(it["gt"][k][1], b), default=None)
+        for score, name, box in det:
+            j = max((k for k, (gc, gb) in enumerate(it["gt"]) if gc == name and k not in used and iou(gb, box) >= 0.5),
+                    key=lambda k: iou(it["gt"][k][1], box), default=None)
             good = j is not None
             if good:
                 used.add(j)
-            scored[c].append((s, good))
-            if s >= CONF:
-                tp[c] += good
-                fp[c] += not good
-                high[c] += good and s >= LIVE
-        # confusion at live candidate threshold, independent of class
+            scored[name].append((score, good))
+            if score >= CONF:
+                tp[name] += good
+                fp[name] += not good
+                high[name] += good and score >= LIVE
         live = [d for d in det if d[0] >= CONF]
-        for gc, gb in it["gt"]:
-            m = max(live, key=lambda d: iou(gb, d[2]), default=None)
-            conf_m[(gc, m[1] if m and iou(gb, m[2]) >= 0.5 else "missed")] += 1
+        conf_m.update(match_confusion(it["gt"], live))
         if len(it["gt"]) >= 2:
-            dist = lambda b: ((b[0] + b[2]) / 2 - .5) ** 2 * 1.78 + ((b[1] + b[3]) / 2 - .5) ** 2
-            want = min(it["gt"], key=lambda g: dist(g[1]))[0]
-            h, w = res.orig_shape
-            pick = pl.select_target_object([[b[0] * w, b[1] * h, b[2] * w, b[3] * h, s, CLASSES.index(c)] for s, c, b in live], w, h)
             sel_n += 1
-            sel_ok += pick is not None and CLASSES[pick["class_id"]] == want
+            sel_ok += target_selected(it["gt"], live)
     supported = set(names.values()) - {None}
     rows = []
-    for c in CLASSES:
-        if c not in supported:
-            rows.append([c, n_gt[c]] + ["not supported"] * 5)
+    for name in CLASSES:
+        if name not in supported:
+            rows.append([name, n_gt[name]] + ["not supported"] * 5)
             continue
-        right = conf_m[(c, c)]
-        rows.append([c, n_gt[c], *(f"{x:.3f}" for x in (
-            tp[c] / max(1, tp[c] + fp[c]), tp[c] / max(1, n_gt[c]), ap50(scored[c], n_gt[c]),
-            right / max(1, n_gt[c]), high[c] / max(1, tp[c])))])
+        right = conf_m[(name, name)]
+        metrics = (
+            tp[name] / (tp[name] + fp[name]) if tp[name] + fp[name] else float("nan"),
+            tp[name] / n_gt[name] if n_gt[name] else float("nan"),
+            ap50(scored[name], n_gt[name]),
+            right / n_gt[name] if n_gt[name] else float("nan"),
+            high[name] / tp[name] if tp[name] else float("nan"),
+        )
+        rows.append([name, n_gt[name], *(f"{value:.3f}" for value in metrics)])
     return rows, conf_m, (sel_ok, sel_n)
 
 
@@ -122,10 +163,14 @@ def main():
     ap.add_argument("--set", required=True)
     ap.add_argument("--models", nargs="+", required=True, help="name=path")
     ap.add_argument("--imgsz", type=int, default=640)
+    ap.add_argument("--device", help="Inference device, e.g. cpu or 0 (default: automatic)")
     ap.add_argument("--only", default="coco_,oiv_", help='public set only, e.g. "oiv_"')
     args = ap.parse_args()
     from ultralytics import YOLO
-    items = load_set(args.set, args.only)
+    try:
+        items = load_set(args.set, args.only)
+    except (ValueError, OSError) as error:
+        ap.error(str(error))
     if not items:
         ap.error(f"No evaluation images found for {args.set!r} with filter {args.only!r}")
     out = os.path.join(DATA, "eval")
@@ -135,17 +180,19 @@ def main():
         sub = [i for i in items if i["camera"] == cam]
         for m in args.models:
             name, path = m.split("=", 1)
-            rows, conf_m, (a, n) = run(YOLO(path), sub, args.imgsz)
+            rows, conf_m, (a, n) = run(YOLO(path), sub, args.imgsz, args.device)
             print(f"\n== {name} on {args.set} / {cam} ({len(sub)} images)   target selection {a}/{n}")
             print("".join(f"{h:>14}" for h in head))
             for r in rows:
                 print("".join(f"{str(x):>14}" for x in r))
             stem = f"{args.set.replace(':', '_')}_{cam}_{args.only.replace(',', '')}_{name}"
             with open(os.path.join(out, stem + ".csv"), "w", newline="") as f:
-                csv.writer(f).writerows([head] + rows + [["target_selection", n, a / max(1, n)]])
+                csv.writer(f).writerows([head] + rows)
+            with open(os.path.join(out, stem + "_target.csv"), "w", newline="") as f:
+                csv.writer(f).writerows([["correct", "eligible", "accuracy"], [a, n, a / n if n else "nan"]])
             with open(os.path.join(out, stem + "_confusion.csv"), "w", newline="") as f:
                 cols = CLASSES + ["missed"]
-                csv.writer(f).writerows([["truth vs predicted"] + cols] + [[c] + [conf_m[(c, k)] for k in cols] for c in CLASSES])
+                csv.writer(f).writerows([["truth vs predicted"] + cols] + [[c] + [conf_m[(c, k)] for k in cols] for c in CLASSES + ["background"]])
 
 
 if __name__ == "__main__":

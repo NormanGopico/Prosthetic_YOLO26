@@ -49,6 +49,7 @@ def records():
 def predict():
     import torch
     from ultralytics import YOLO, YOLOE
+    os.makedirs(MODELS, exist_ok=True)
     os.chdir(MODELS)
     done = set()
     if os.path.exists(CACHE):
@@ -123,17 +124,23 @@ def calibrate():
         if r["source"] not in ("coco", "oiv") or r["file"] not in cache:
             continue
         ok = exhaustive(r)
-        for b in r["boxes"]:
+        human = [b for b in r["boxes"] if not b.get("group") and b.get("origin") != "auto"]
+        for b in human:
             n_gt[FINE_TO_CLASS[b["fine"]]] += 1
-        for fine, score, xyxy, _, _ in candidates(cache[r["file"]]):
+        used = set()
+        predictions = sorted(candidates(cache[r["file"]]), key=lambda p: -p[1])
+        for fine, score, xyxy, _, _ in predictions:
             cls = FINE_TO_CLASS.get(fine)
             if cls is None or fine not in ok:
                 continue
             if max(xyxy[2] - xyxy[0], xyxy[3] - xyxy[1]) < 0.04:
                 continue
-            good = any(FINE_TO_CLASS[b["fine"]] == cls and (iou(b["xyxy"], xyxy) > 0.4 or contain(b["xyxy"], xyxy) > 0.8)
-                       for b in r["boxes"])
-            rows[cls].append((score, good))
+            matches = ((i, iou(b["xyxy"], xyxy)) for i, b in enumerate(human)
+                       if i not in used and b["fine"] == fine)
+            match, overlap = max(matches, key=lambda pair: pair[1], default=(None, 0.0))
+            if overlap >= 0.5:
+                used.add(match)
+            rows[cls].append((score, overlap >= 0.5))
     th = {}
     print(f"{'class':12}{'threshold':>10}{'precision':>10}{'kept':>7}{'of':>7}{'human boxes':>13}")
     for cls, lst in sorted(rows.items()):
@@ -143,23 +150,31 @@ def calibrate():
             if len(k) >= 15 and sum(k) / len(k) >= 0.88:
                 best = (t, sum(k) / len(k), len(k))
                 break
-        th[cls] = best[0] if best else 0.9
+        th[cls] = best[0] if best else 2.0
         print(f"{cls:12}{th[cls]:10.2f}{(best[1] if best else float('nan')):10.2f}{(best[2] if best else 0):7}{len(lst):7}{n_gt[cls]:13}")
-    th.setdefault("bath_pouf", 0.6)
     json.dump(th, open(THRESH, "w"), indent=1)
 
 
 def apply():
     cache, th = load_cache(), json.load(open(THRESH))
     stat = collections.Counter()
-    with open(os.path.join(RAW, "labelled.jsonl"), "w", encoding="utf-8") as w:
+    path = os.path.join(RAW, "labelled.jsonl")
+    reviewed = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as previous:
+            reviewed = {r["file"]: r for r in map(json.loads, previous) if r.get("reviewed")}
+    with open(path + ".part", "w", encoding="utf-8") as w:
         for r in records():
+            if r["file"] in reviewed:
+                w.write(json.dumps(reviewed[r["file"]]) + "\n")
+                stat["reviewed kept"] += 1
+                continue
             if r["file"] not in cache:
                 stat["not predicted"] += 1
-                continue
-            ok, r["ignore"] = exhaustive(r), []
+            ok = exhaustive(r)
+            r.setdefault("ignore", [])
             human = list(r["boxes"])
-            for fine, score, xyxy, agree, _ in candidates(cache[r["file"]]):
+            for fine, score, xyxy, _, _ in candidates(cache.get(r["file"], [])):
                 cls = FINE_TO_CLASS.get(fine)
                 if cls is None or fine in ok:
                     continue
@@ -167,7 +182,7 @@ def apply():
                     continue
                 if max(xyxy[2] - xyxy[0], xyxy[3] - xyxy[1]) < 0.03:
                     continue
-                t = max(th.get(cls, 0.9), MIN_SCORE.get(cls, 0))
+                t = max(th.get(cls, 2.0), MIN_SCORE.get(cls, 0))
                 if r["source"] == "own":
                     t = 0.35             # every own photo is checked by a person in review.py
                 elif cls in NEVER_AUTO:
@@ -180,6 +195,7 @@ def apply():
                     stat["grey regions"] += 1
             w.write(json.dumps(r) + "\n")
             stat["images"] += 1
+    os.replace(path + ".part", path)
     for k, v in sorted(stat.items()):
         print(f"{k:32}{v}")
 

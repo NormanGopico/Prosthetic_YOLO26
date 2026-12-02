@@ -11,7 +11,7 @@ import collections
 import hashlib
 import json
 import os
-import shutil
+import tempfile
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
@@ -52,12 +52,11 @@ def prepare(r):
     img = cv2.imread(os.path.normpath(os.path.join(DATA, r["file"])))
     if img is None:
         return None
-    r["hash"] = dhash(img)
-    return r
+    return {**r, "hash": dhash(img), "exact": (img.shape, hashlib.sha256(img).digest())}
 
 
 def group_ids(recs):
-    """Union-find over near-identical hashes (also across sources) and over source names."""
+    """Group near-identical images across sources and captures from the same session."""
     parent = list(range(len(recs)))
 
     def find(a):
@@ -87,6 +86,8 @@ def group_ids(recs):
 def write_one(args):
     r, split, out, n = args
     img = cv2.imread(os.path.normpath(os.path.join(DATA, r["file"])))
+    if img is None:
+        raise OSError(f"Cannot read image during export: {r['file']}")
     h, w = img.shape[:2]
     for b in r.get("ignore", []) + [b["xyxy"] for b in r["boxes"] if b.get("group")]:
         x1, y1, x2, y2 = int(b[0] * w), int(b[1] * h), int(np.ceil(b[2] * w)), int(np.ceil(b[3] * h))
@@ -110,7 +111,9 @@ def write_one(args):
     stem = f"{r['source']}_{hashlib.md5(r['file'].encode()).hexdigest()[:12]}"
     for k in range(n):
         name = stem + (f"_r{k}" if k else "")
-        cv2.imwrite(os.path.join(out, split, "images", name + ".jpg"), img, [cv2.IMWRITE_JPEG_QUALITY, 92])
+        image_path = os.path.join(out, split, "images", name + ".jpg")
+        if not cv2.imwrite(image_path, img, [cv2.IMWRITE_JPEG_QUALITY, 92]):
+            raise OSError(f"Cannot write image: {image_path}")
         with open(os.path.join(out, split, "labels", name + ".txt"), "w") as f:
             f.write("\n".join(lines))
 
@@ -128,35 +131,59 @@ def main():
     if os.path.exists(out):
         raise SystemExit(f"{out} already exists. Choose another --name.")
     recs = [json.loads(l) for l in open(os.path.join(RAW, "labelled.jsonl"), encoding="utf-8")]
-    recs = [r for r in recs if r["source"] != "own"] + [r for r in own_records() if r["split"] in ("train", "val")]
+    recs = [r for r in recs if r["source"] != "own"] + own_records()
     bad = set()
     p = os.path.join(RAW, "rejected.txt")           # files rejected in review, one per line
     if os.path.exists(p):
         bad = {l.strip() for l in open(p, encoding="utf-8") if l.strip()}
     recs = [r for r in recs if r["file"] not in bad]
     n0 = len(recs)
-    recs = [r for r in recs if grey_share(r) <= MAX_GREY]
+    recs = [r for r in recs if (r["source"] == "own" and r["split"] == "test") or grey_share(r) <= MAX_GREY]
     print(f"dropped {n0 - len(recs)} photos that would be more than {MAX_GREY:.0%} grey")
     with ThreadPoolExecutor(12) as ex:
-        recs = [r for r in ex.map(prepare, recs) if r]
+        readable = []
+        for record, prepared in zip(recs, ex.map(prepare, recs)):
+            if prepared is None:
+                if record["source"] == "own":
+                    raise SystemExit(f"Cannot read reviewed capture: {record['file']}")
+                print(f"Skipping unreadable source image: {record['file']}")
+                continue
+            readable.append(prepared)
+        recs = readable
     gid = group_ids(recs)
     groups = collections.defaultdict(list)
     for r, g in zip(recs, gid):
         groups[g].append(r)
-    train, val, dup = [], [], 0
+    train, val, dup, held_out = [], [], 0, 0
     for rs in groups.values():
         own = [r for r in rs if r["source"] == "own"]
+        own_splits = {r["split"] for r in own}
+        if "test" in own_splits:
+            held_out += len(rs)
+            continue
+        if len(own_splits) > 1:
+            sessions = ", ".join(sorted({r["session"] for r in own}))
+            raise SystemExit(f"Near-duplicate capture group spans train and val: {sessions}")
         if own:
             split = own[0]["split"]
+            if split == "val":
+                rs = [r for r in rs if r["source"] != "keith"]
         else:
             key = hashlib.md5(min(r["id"] for r in rs).encode()).hexdigest()
             split = "val" if int(key[:8], 16) / 0xFFFFFFFF < VAL_FRACTION else "train"
-            if any(r["source"] == "keith" for r in rs):   # same few keys / settings repeat: never validate on them
+            if any(r["source"] == "keith" for r in rs):
                 split = "train"
-            if len({r["hash"] for r in rs}) == 1 and len(rs) > 1:   # exact copies: keep the best labelled one
-                dup += len(rs) - 1
-                rs = [max(rs, key=lambda r: len(r["boxes"]))]
-        (val if split == "val" else train).extend(rs)
+        exact = collections.defaultdict(list)
+        for r in rs:
+            exact[r["exact"]].append(r)
+        dup += len(rs) - len(exact)
+        unique = [max(copies, key=lambda r: (r["source"] == "own", sum(
+            not b.get("group") and FINE_TO_CLASS[b["fine"]] is not None for b in r["boxes"]
+        ))) for copies in exact.values()]
+        (val if split == "val" else train).extend(unique)
+    print(f"Excluded {held_out} own test or test-linked photos")
+    if not train or not val:
+        raise SystemExit("The build needs readable images in both train and val.")
     count = collections.Counter(c for r in train for c in classes_of(r))
     jobs = []
     for r in train:
@@ -166,20 +193,24 @@ def main():
             n = max(n, args.own_repeat)
         jobs.append((r, "train", out, n))
     jobs += [(r, "val", out, 1) for r in val]
-    for sp in ("train", "val"):
-        for d in ("images", "labels"):
-            os.makedirs(os.path.join(out, sp, d))
-    with ThreadPoolExecutor(12) as ex:
-        list(ex.map(write_one, jobs))
-    with open(os.path.join(out, "data.yaml"), "w") as f:
-        f.write(f"path: {out.replace(os.sep, '/')}\ntrain: train/images\nval: val/images\nnc: {len(CLASSES)}\nnames: {CLASSES}\n")
-    with open(os.path.join(out, "sources.jsonl"), "w", encoding="utf-8") as f:
-        for r, sp, _, n in jobs:
-            f.write(json.dumps({k: r.get(k) for k in ("file", "source", "license", "author", "url")} | {"split": sp, "repeat": n}) + "\n")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(out)) as staging:
+        dataset = os.path.join(staging, "dataset")
+        for sp in ("train", "val"):
+            for d in ("images", "labels"):
+                os.makedirs(os.path.join(dataset, sp, d))
+        with ThreadPoolExecutor(12) as ex:
+            list(ex.map(write_one, ((r, sp, dataset, n) for r, sp, _, n in jobs)))
+        with open(os.path.join(dataset, "data.yaml"), "w", encoding="utf-8") as f:
+            f.write(f"path: {json.dumps(out.replace(os.sep, '/'))}\ntrain: train/images\nval: val/images\nnc: {len(CLASSES)}\nnames: {CLASSES}\n")
+        with open(os.path.join(dataset, "sources.jsonl"), "w", encoding="utf-8") as f:
+            for r, sp, _, n in jobs:
+                f.write(json.dumps({k: r.get(k) for k in ("file", "source", "license", "author", "url")} | {"split": sp, "repeat": n}) + "\n")
+        os.rename(dataset, out)
     print(f"exact duplicates removed: {dup}; train {len(train)} photos ({sum(j[3] for j in jobs if j[1] == 'train')} with repeats), val {len(val)}")
     print(f"{'class':12}{'train img':>10}{'train box':>10}{'val img':>9}{'val box':>9}")
     for c in CLASSES:
-        f = lambda rs: (sum(c in classes_of(r) for r in rs), sum(FINE_TO_CLASS[b['fine']] == c for r in rs for b in r['boxes']))
+        f = lambda rs: (sum(c in classes_of(r) for r in rs), sum(not b.get("group") and FINE_TO_CLASS[b["fine"]] == c for r in rs for b in r["boxes"]))
         a, b = f(train), f(val)
         print(f"{c:12}{a[0]:10}{a[1]:10}{b[0]:9}{b[1]:9}")
     print("multi-class training photos:", sum(len(classes_of(r)) > 1 for r in train),

@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 import shutil
 import random
@@ -91,8 +92,7 @@ IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
 def make_output():
-    if OUTPUT.exists():
-        shutil.rmtree(OUTPUT)
+    OUTPUT.mkdir(parents=True, exist_ok=False)
 
     for split in ("train", "valid"):
         (OUTPUT / split / "images").mkdir(parents=True, exist_ok=True)
@@ -135,8 +135,14 @@ def remap_label(source_label, destination_label, class_map):
             if target_class is None:
                 continue
 
-            parts[0] = str(target_class)
-            new_lines.append(" ".join(parts))
+            if len(parts) == 5:
+                new_lines.append(" ".join([str(target_class), *parts[1:]]))
+            elif len(parts) >= 7 and len(parts) % 2 == 1:
+                xs = list(map(float, parts[1::2]))
+                ys = list(map(float, parts[2::2]))
+                x1, x2 = min(xs), max(xs)
+                y1, y2 = min(ys), max(ys)
+                new_lines.append(f"{target_class} {(x1 + x2) / 2:.6f} {(y1 + y2) / 2:.6f} {x2 - x1:.6f} {y2 - y1:.6f}")
 
     destination_label.write_text("\n".join(new_lines))
 
@@ -201,38 +207,25 @@ def process_dataset(dataset_name, config):
     print(f"Source train images: {len(train_images)}")
     print(f"Source valid images: {len(valid_images)}")
 
-    # If the source dataset already has validation data, preserve it.
+    # Roboflow variants share the original stem before the .rf. hash.
     if valid_images:
+        train_families = {image.stem.split(".rf.", 1)[0] for image in train_images}
         final_train = train_images
-        final_valid = valid_images
-
+        final_valid = [image for image in valid_images if image.stem.split(".rf.", 1)[0] not in train_families]
+        print(f"Skipped {len(valid_images) - len(final_valid)} validation images with train variants.")
         train_source_split = "train"
         valid_source_split = "valid"
-
     else:
-        # Bottle and Spoon currently have no validation folders,
-        # so create a deterministic 80/20 split from source train.
-        rng = random.Random(RANDOM_SEED)
-
-        shuffled = train_images.copy()
-        rng.shuffle(shuffled)
-
-        valid_count = max(
-            1,
-            round(len(shuffled) * VALID_FRACTION)
-        )
-
-        final_valid = shuffled[:valid_count]
-        final_train = shuffled[valid_count:]
-
-        train_source_split = "train"
-        valid_source_split = "train"
-
-        print(
-            f"Created validation split: "
-            f"{len(final_train)} train / "
-            f"{len(final_valid)} valid"
-        )
+        families = {}
+        for image in train_images:
+            families.setdefault(image.stem.split(".rf.", 1)[0], []).append(image)
+        keys = list(families)
+        random.Random(RANDOM_SEED).shuffle(keys)
+        valid_count = min(len(keys) - 1, max(1, round(len(keys) * VALID_FRACTION)))
+        final_valid = [image for key in keys[:valid_count] for image in families[key]]
+        final_train = [image for key in keys[valid_count:] for image in families[key]]
+        train_source_split = valid_source_split = "train"
+        print(f"Created validation split: {len(final_train)} train / {len(final_valid)} valid")
 
     retained_train = 0
     retained_valid = 0
@@ -311,6 +304,22 @@ def verify_labels():
 
 
 def main():
+    global OUTPUT
+    parser = argparse.ArgumentParser(description="Build a new legacy 10-class detection dataset.")
+    parser.add_argument("--output", type=Path, default=OUTPUT)
+    args = parser.parse_args()
+    OUTPUT = args.output.resolve()
+    if OUTPUT.exists():
+        parser.error(f"{OUTPUT} already exists. Choose a new --output folder.")
+    for name, config in DATASETS.items():
+        source = config["path"]
+        if not get_images(source / "train" / "images"):
+            parser.error(f"No training images found for {name}: {source}")
+        for split in ("train", "valid"):
+            for image in get_images(source / split / "images"):
+                with image.open("rb") as f:
+                    if f.read(40).startswith(b"version https://git-lfs"):
+                        parser.error(f"Source image is still a Git LFS pointer: {image}")
     make_output()
 
     for dataset_name, config in DATASETS.items():

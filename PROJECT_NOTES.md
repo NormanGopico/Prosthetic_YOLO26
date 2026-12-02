@@ -1,5 +1,17 @@
 # Project notes
 
+## 2026-12-02 — Computer vision review
+
+- Camera grip confirmation now uses fresh detections. A stale head lock can still be displayed, but it cannot issue or prolong a grip on its own. Dataset export and the camera controls now share one class order. The approved objects, grip mapping and checkpoints are unchanged.
+- Dataset builds keep reviewed test captures and their near-duplicate groups out of train and validation. A build stops if a group spans reviewed train and validation sessions. Auto-labeling preserves reviewed records and human labels when prediction cache entries are missing. The legacy builder protects existing output and groups filename variants from the same source image.
+- Evaluation uses one-to-one confusion matching, 101-point interpolated AP50, and instance-level target scoring at the live confidence gate. Undefined metrics are reported as such, and target selection has its own CSV. Recompute earlier figures before comparing results across evaluator versions.
+
+### Verification and remaining work
+
+All 9 pipeline suites and 3 evaluation regression tests passed. Temporary fixtures exercised stale detections, duplicate isolation, label retention, legacy polygon conversion, and CPU evaluation with the original combined detector and both thesis baselines. All 10 local Git LFS checkpoints matched their recorded hashes and sizes.
+
+A live two-camera test, the bath pouf grip-angle measurement, and evaluation on reviewed held-out captures remain open. The synthetic fixtures check behavior and report generation. Public validation results remain exploratory. No dataset was rebuilt in place and no model was retrained.
+
 ## 2026-12-02 — Dataset tools and baseline models
 
 Merged the latest computer vision updates from `feat/multi-object-disambiguation` (`97ec097c`) into the dual-camera integration. The existing detector, trained weights, Pixabay downloader, and labeled datasets are preserved.

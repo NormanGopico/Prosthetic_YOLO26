@@ -35,6 +35,10 @@ from ultralytics import YOLO
 
 from pipeline_logic import (
     MODEL_CLASS_ORDER,
+    FRAME_WIDTH,
+    FRAME_HEIGHT,
+    CONF_THRESHOLD,
+    YOLO_CONF,
     GRIP_MAPPING,
     configure_grip_mapping,
     grip_spec_for_name,
@@ -67,10 +71,6 @@ HEAD_CAM_INDEX = 0      # Default Head Context Camera index (overridden by picke
 WRIST_CAM_INDEX = 1     # Default Palmar Camera index (overridden by picker or --palm)
 MAX_CAMERA_PROBE = 6    # Number of camera indices (0..N-1) to scan for connected cameras
 CAMERA_BACKEND = cv2.CAP_DSHOW if os.name == "nt" else cv2.CAP_ANY
-FRAME_WIDTH = 640
-FRAME_HEIGHT = 480
-CONF_THRESHOLD = 0.80   # Thesis 80% Confidence Rule
-YOLO_CONF = 0.45        # Lower YOLO candidate detection threshold
 
 # Head + palm confirmation tuning
 CONFIRM_FRAMES = 3           # agreeing frames needed before a grip is issued
@@ -584,8 +584,7 @@ def main():
     arbiter = ConfirmationArbiter(conf_threshold=CONF_THRESHOLD, confirm_frames=CONFIRM_FRAMES,
                                   mismatch_frames=MISMATCH_FRAMES, hold_seconds=HOLD_SECONDS,
                                   agree_on=AGREE_ON)
-    palm_cache = None
-    palm_cache_age = 0
+    palm_followup = False
 
     show_non_thesis = SHOW_NON_THESIS
     video_writer = None
@@ -667,19 +666,17 @@ def main():
                     palmar_opencv_info = {"object_present": False, "occupancy_ratio": 0.0,
                                           "roi_bbox": (144, 108, 496, 372), "centroid": None}
 
-                if wrist_valid_frame and should_run_palmar_yolo(
+                if wrist_valid_frame and (palm_followup or should_run_palmar_yolo(
                         target_head, palmar_opencv_info["object_present"], frame_index,
-                        PALM_SCAN_STRIDE, CONF_THRESHOLD):
+                        PALM_SCAN_STRIDE, CONF_THRESHOLD)):
                     t1 = time.perf_counter()
                     res_wrist = model(frame_wrist, conf=YOLO_CONF, verbose=False)[0]
                     t_palm_infer_ms = (time.perf_counter() - t1) * 1000.0
                     palm_yolo_ran = True
                     wrist_raw = parse_raw_detections(res_wrist)
                     target_wrist = select_target_object(filter_grip_detections(wrist_raw), FRAME_WIDTH, FRAME_HEIGHT)
-                    palm_cache, palm_cache_age = target_wrist, 0
-                elif palm_cache is not None and palm_cache_age < PALM_SCAN_STRIDE - 1:
-                    target_wrist = palm_cache          # reuse last palm result between strided scans
-                    palm_cache_age += 1
+                # A candidate triggers fresh scans to confirm it on consecutive frames.
+                palm_followup = target_wrist is not None and target_wrist["confidence"] >= CONF_THRESHOLD
 
             # ------------------------------------------------------------------
             # D. Decision
@@ -879,6 +876,7 @@ def main():
                 print("\n[INFO] 'q' pressed. Shutting down vision pipeline...")
                 break
             elif ord('0') <= key <= ord('9'):
+                arbiter.reset()
                 mock_forced_name = MODEL_CLASS_ORDER[key - ord('0')]
                 spec = grip_spec_for_name(mock_forced_name)
                 print(f"[MOCK] Forcing {spec['name']} -> Grip {spec['grip_id']} ({spec['grip_type']})")
@@ -886,7 +884,7 @@ def main():
                 mock_forced_name = None
                 released = arbiter.release("RESET")
                 head_lock.reset()
-                palm_cache = None
+                palm_followup = False
                 print("[MOCK] Reset to live tracking." + (f" {released}" if released else ""))
             elif key == ord('d'):
                 show_non_thesis = not show_non_thesis
@@ -898,6 +896,7 @@ def main():
                     h, w = combined_feed.shape[:2]
                     video_writer = cv2.VideoWriter(rec_path, cv2.VideoWriter_fourcc(*"mp4v"), REC_FPS, (w, h))
                     if not video_writer.isOpened():
+                        video_writer.release()
                         print(f"[RECORD] Could not open video writer for '{rec_path}'.")
                         video_writer = None
                     else:
@@ -911,7 +910,7 @@ def main():
             elif key == ord('m'):
                 camera_mode = "SINGLE" if camera_mode == "DUAL" else "DUAL"
                 arbiter.reset()
-                palm_cache = None
+                palm_followup = False
                 print(f"[MODE] Toggled Camera Mode -> {camera_mode}-CAMERA MODE")
             elif key == ord('s'):
                 if has_wrist_cam and cap_wrist is not None:
@@ -919,7 +918,7 @@ def main():
                     head_cam_index, wrist_cam_index = wrist_cam_index, head_cam_index
                     head_lock.reset()
                     arbiter.reset()
-                    palm_cache = None
+                    palm_followup = False
                     print(f"[CAMERAS] Swapped -> HEAD: Index {head_cam_index} | PALM: Index {wrist_cam_index}")
                 else:
                     print("[CAMERAS] Cannot swap: no Palmar camera connected.")
@@ -937,7 +936,7 @@ def main():
                     has_wrist_cam = cap_wrist is not None and cap_wrist.isOpened()
                     head_lock.reset()
                     arbiter.reset()
-                    palm_cache = None
+                    palm_followup = False
                     print(f"[CAMERAS] Updated -> HEAD: Index {head_cam_index} | PALM: {wrist_cam_index}")
                 else:
                     print("[CAMERAS] Cancelled. Restoring previous cameras...")

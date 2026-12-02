@@ -3,6 +3,7 @@
 Usage: python dataset_tools/check_leak.py v1_baseline
 Uses a finer hash (256 bits) than build_dataset.py, so it can catch what the builder missed.
 """
+import argparse
 import glob
 import os
 import re
@@ -17,16 +18,27 @@ from class_map import DATA
 
 
 def fine_hash(path):
-    g = cv2.resize(cv2.imread(path, 0), (17, 16), interpolation=cv2.INTER_AREA).astype(int)
+    image = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise ValueError(f"Cannot read image: {path}")
+    g = cv2.resize(image, (17, 16), interpolation=cv2.INTER_AREA)
     return np.packbits((g[:, 1:] > g[:, :-1]).flatten())
 
 
 def main():
-    root = os.path.join(DATA, "build", sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build")
+    args = parser.parse_args()
+    root = os.path.join(DATA, "build", args.build)
     files = {s: [f for f in sorted(glob.glob(os.path.join(root, s, "images", "*.jpg"))) if not re.search(r"_r\d+\.jpg$", f)]
              for s in ("train", "val")}
-    with ThreadPoolExecutor(12) as ex:
-        H = {s: np.stack(list(ex.map(fine_hash, files[s]))) for s in files}
+    if not all(files.values()):
+        parser.error("The build must contain both train and validation images.")
+    try:
+        with ThreadPoolExecutor(12) as ex:
+            H = {s: np.stack(list(ex.map(fine_hash, files[s]))) for s in files}
+    except ValueError as error:
+        parser.error(str(error))
     pairs = []
     for i, x in enumerate(H["val"]):
         d = np.unpackbits(H["train"] ^ x, axis=1).sum(1)

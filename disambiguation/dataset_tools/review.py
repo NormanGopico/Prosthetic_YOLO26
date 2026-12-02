@@ -9,6 +9,7 @@ Digits: 1 key 2 wallet 3 bottle 4 can 5 book 6 smartphone 7 utensil 8 pencil 9 a
 Own photos start with the auto-labels from autolabel.py when those exist.
 """
 import argparse
+import copy
 import csv
 import json
 import os
@@ -19,10 +20,6 @@ import cv2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from class_map import CLASSES, DATA, FINE_TO_CLASS
 from fetch_public import RAW
-
-# class -> fine label used when a person sets the class by hand
-CLASS_TO_FINE = {"smartphone": "phone", "utensil": "spoon"}
-
 
 def own_items():
     auto = {}
@@ -46,7 +43,7 @@ def own_items():
 def public_items(cls):
     out = []
     for r in map(json.loads, open(os.path.join(RAW, "labelled.jsonl"), encoding="utf-8")):
-        if r["source"] != "own" and any(FINE_TO_CLASS[b["fine"]] == cls and b["origin"] == "auto" for b in r["boxes"]):
+        if r["source"] != "own" and any((cls is None or FINE_TO_CLASS[b["fine"]] == cls) and b["origin"] == "auto" for b in r["boxes"]):
             out.append(r)
     return out
 
@@ -59,6 +56,7 @@ def main():
     items = own_items() if args.what == "own" else public_items(args.cls)
     if not items:
         raise SystemExit("Nothing to review.")
+    os.makedirs(RAW, exist_ok=True)
     rejected = set()
     rej_path = os.path.join(RAW, "rejected.txt")
     if os.path.exists(rej_path):
@@ -76,7 +74,7 @@ def main():
             W, H = st["size"]
             r = items[k]
             if abs(x - x0) > 6 and abs(y - y0) > 6:
-                r["boxes"].append({"fine": CLASS_TO_FINE.get(st["last"], st["last"]), "origin": "human", "group": False,
+                r["boxes"].append({"fine": st["last"], "origin": "human", "group": False,
                                    "xyxy": [max(0, min(x, x0) / W), max(0, min(y, y0) / H), min(1, max(x, x0) / W), min(1, max(y, y0) / H)]})
                 st["sel"] = len(r["boxes"]) - 1
             else:
@@ -88,6 +86,7 @@ def main():
     cv2.setMouseCallback("Review", mouse)
     while 0 <= k < len(items):
         r = items[k]
+        original_boxes = copy.deepcopy(r["boxes"])
         img = cv2.imread(os.path.normpath(os.path.join(DATA, r["file"])))
         if img is None:
             k += 1
@@ -111,11 +110,18 @@ def main():
             cv2.imshow("Review", v)
             key = cv2.waitKeyEx(20)
             low = key & 0xFF if key != -1 else -1
+            if cv2.getWindowProperty("Review", cv2.WND_PROP_VISIBLE) < 1:
+                r["boxes"] = original_boxes
+                k = len(items)
+                break
             if ord("0") <= low <= ord("9"):
                 c = CLASSES[(low - ord("1")) % 10]
                 st["last"] = c
                 if st["sel"] is not None:
-                    r["boxes"][st["sel"]].update(fine=CLASS_TO_FINE.get(c, c), origin="human")
+                    box = r["boxes"][st["sel"]]
+                    if FINE_TO_CLASS[box["fine"]] != c:
+                        box["fine"] = c
+                    box.update(origin="human", group=False)
             elif key in (0x2E0000, 8) and st["sel"] is not None:
                 r["boxes"].pop(st["sel"])
                 st["sel"] = None
@@ -125,6 +131,7 @@ def main():
                 k += 1
                 break
             elif low == ord("b"):
+                r["boxes"] = original_boxes
                 k = max(0, k - 1)
                 break
             elif low == ord("x"):
@@ -133,16 +140,19 @@ def main():
                 k += 1
                 break
             elif low == ord("q"):
+                r["boxes"] = original_boxes
                 k = len(items)
                 break
     cv2.destroyAllWindows()
     with open(rej_path, "w", encoding="utf-8") as f:
         f.write("\n".join(sorted(rejected)))
     if args.what == "own":
-        with open(os.path.join(RAW, "own_reviewed.jsonl"), "w", encoding="utf-8") as f:
+        reviewed_path = os.path.join(RAW, "own_reviewed.jsonl")
+        with open(reviewed_path + ".part", "w", encoding="utf-8") as f:
             for r in items:
                 if r.get("reviewed") and r["file"] not in rejected:
                     f.write(json.dumps(r) + "\n")
+        os.replace(reviewed_path + ".part", reviewed_path)
     else:
         fixed = {r["file"]: r for r in items if r.get("reviewed")}
         p = os.path.join(RAW, "labelled.jsonl")

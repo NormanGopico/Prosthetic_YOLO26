@@ -23,6 +23,13 @@ import math
 import cv2
 import numpy as np
 
+from dataset_tools.class_map import CLASSES as MODEL_CLASS_ORDER
+
+FRAME_WIDTH = 640
+FRAME_HEIGHT = 480
+CONF_THRESHOLD = 0.80
+YOLO_CONF = 0.45
+
 # ==============================================================================
 # 1. NAME-BASED 10-OBJECT TO 5-GRIP MAPPING (THESIS SPECIFICATION)
 # ==============================================================================
@@ -50,12 +57,6 @@ GRIP_SPECS = {
     # servo_angle 115 for the bath pouf is a placeholder (not measured)
     "bath pouf":  {"name": "Bath Pouf",  "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115},
 }
-
-# Class order of the group's 10-class dataset (dataset_thesis data.yaml). Used as
-# the default mapping and for the [0-9] mock keys. The live script re-binds the
-# mapping to model.names after loading the weights.
-MODEL_CLASS_ORDER = ["key", "wallet", "bottle", "can", "book",
-                     "smartphone", "utensil", "pencil", "apple", "bath_pouf"]
 
 # Other spellings that mean the same object. They also let the COCO stand-in
 # ("cell phone", "fork", "spoon") and Keith's weights drive the new object list.
@@ -353,7 +354,7 @@ class TargetLock:
 # ==============================================================================
 # 4. 80% CONFIDENCE THRESHOLD GRIP RESOLUTION RULE
 # ==============================================================================
-def resolve_grip_command(target, conf_threshold=0.80, source="HEAD_PRIMARY"):
+def resolve_grip_command(target, conf_threshold=CONF_THRESHOLD, source="HEAD_PRIMARY"):
     """
     Evaluates one target against the thesis 80% confidence requirement.
     Used directly for the single-camera (head-only) baseline.
@@ -371,7 +372,7 @@ def resolve_grip_command(target, conf_threshold=0.80, source="HEAD_PRIMARY"):
     conf = float(target.get("confidence", 0.0))
     cls_id = target.get("class_id")
 
-    if conf < conf_threshold:
+    if target.get("stale") or not math.isfinite(conf) or conf < conf_threshold:
         cmd = dict(STANDBY_GRIP)
         cmd.update({"target_name": target_name(target), "confidence": conf, "class_id": cls_id,
                     "status": STATUS_LOW_CONFIDENCE, "source": source})
@@ -461,7 +462,7 @@ def analyze_palmar_presence(frame_wrist, roi_scale=0.55, edge_thresh=0.06):
 # 6. HEAD + PALM CROSS-CAMERA CONFIRMATION
 # ==============================================================================
 def should_run_palmar_yolo(target_head, palmar_present, frame_index=0,
-                           scan_stride=1, conf_threshold=0.80):
+                           scan_stride=1, conf_threshold=CONF_THRESHOLD):
     """
     Decides whether to run YOLO on the palm camera this frame.
 
@@ -470,7 +471,7 @@ def should_run_palmar_yolo(target_head, palmar_present, frame_index=0,
     - Head is sure, object not near palm yet -> every `scan_stride` frames
       (raise scan_stride on the Raspberry Pi to save inference time)
     """
-    if target_head is None or float(target_head.get("confidence", 0.0)) < conf_threshold:
+    if not _is_confident(target_head, conf_threshold):
         return True
     if palmar_present:
         return True
@@ -479,6 +480,8 @@ def should_run_palmar_yolo(target_head, palmar_present, frame_index=0,
 
 def _is_confident(target, conf_threshold):
     return (target is not None
+            and not target.get("stale")
+            and math.isfinite(float(target.get("confidence", 0.0)))
             and float(target.get("confidence", 0.0)) >= conf_threshold
             and target.get("class_id") in GRIP_MAPPING)
 
@@ -492,7 +495,7 @@ def targets_agree(target_a, target_b, agree_on="class"):
     cls_a, cls_b = target_a.get("class_id"), target_b.get("class_id")
     if agree_on == "grip":
         return GRIP_MAPPING[cls_a]["grip_id"] == GRIP_MAPPING[cls_b]["grip_id"]
-    return cls_a == cls_b
+    return CANONICAL_CLASS_ID.get(cls_a, cls_a) == CANONICAL_CLASS_ID.get(cls_b, cls_b)
 
 
 def _camera_info(target_head, target_wrist):
@@ -537,7 +540,7 @@ def _standby_command(status, source, target=None, pending_cls=None, **extra):
 
 
 def arbitrate_dual_camera(target_head, target_wrist, palmar_opencv_info,
-                          conf_threshold=0.80, agree_on="class"):
+                          conf_threshold=CONF_THRESHOLD, agree_on="class"):
     """
     Single-frame decision between the Head Camera and the Palmar Camera.
 
@@ -612,7 +615,7 @@ class ConfirmationArbiter:
     something changed (LOCKED, SWITCHED, MISMATCH, RELEASED_...).
     """
 
-    def __init__(self, conf_threshold=0.80, confirm_frames=3, mismatch_frames=3,
+    def __init__(self, conf_threshold=CONF_THRESHOLD, confirm_frames=3, mismatch_frames=3,
                  hold_seconds=1.5, agree_on="class"):
         self.conf_threshold = conf_threshold
         self.confirm_frames = max(1, int(confirm_frames))
@@ -752,8 +755,8 @@ class ConfirmationArbiter:
             self._clear_other()
 
         # (c) Is the hand still on the held object?
-        head_on_it = target_head is not None and target_head.get("class_id") == held_cls
-        palm_on_it = target_wrist is not None and target_wrist.get("class_id") == held_cls
+        head_on_it = _is_confident(target_head, self.conf_threshold) and target_head["class_id"] == held_cls
+        palm_on_it = palm_ok and target_wrist["class_id"] == held_cls
         if palm_present or palm_on_it or head_on_it:
             self._last_evidence_t = now
         elif now - self._last_evidence_t > self.hold_seconds:
