@@ -20,3 +20,6 @@ recordings/
 yolo26s.pt
 yolov8n.pt
 
+
+# Thesis dataset (never commit images or datasets)
+dataset_thesis/
