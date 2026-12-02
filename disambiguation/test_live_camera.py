@@ -112,8 +112,8 @@ WEIGHT_CANDIDATES = [
                  "combined_yolo26n", "weights", "best.pt"),
 ]
 # COCO-pretrained stand-ins used until the custom 10-class model is ready, tried in order.
-# They know Bottle, Smartphone ("cell phone"), Book, Apple, Fork and Spoon - not Keys,
-# Wallet, Can or Pencil. Ultralytics downloads "yolo26s.pt" (~20 MB) the first time.
+# They know Bottle, Smartphone ("cell phone"), Book, Apple and Spoon/Fork - not Keys,
+# Wallet, Can, Pencil or Bath Pouf. Ultralytics downloads "yolo26s.pt" (~20 MB) the first time.
 # If FPS drops below ~10 on a laptop without a GPU, put "yolo26n.pt" first instead.
 STAND_IN_MODELS = ["yolo26s.pt", os.path.join(SCRIPT_DIR, "yolov8n.pt")]
 
@@ -129,7 +129,14 @@ def is_lfs_pointer(path):
         return False
 
 
-def pick_weights():
+def pick_weights(explicit=None):
+    """Returns (path, is_custom). A --weights path wins; otherwise the first real file in WEIGHT_CANDIDATES."""
+    if explicit:
+        if not os.path.isfile(explicit):
+            raise SystemExit(f"[CRITICAL ERROR] --weights file not found: {explicit}")
+        if is_lfs_pointer(explicit):
+            raise SystemExit(f"[CRITICAL ERROR] --weights '{explicit}' is a Git LFS placeholder. Run 'git lfs pull' first.")
+        return os.path.abspath(explicit), True
     for path in WEIGHT_CANDIDATES:
         if not os.path.exists(path):
             continue
@@ -169,6 +176,8 @@ def parse_args():
                         help="Skip the visual camera picker and use default/CLI indices")
     parser.add_argument("--max-cameras", type=int, default=MAX_CAMERA_PROBE,
                         help=f"Max camera indices to scan (default: {MAX_CAMERA_PROBE})")
+    parser.add_argument("--weights", default=None,
+                        help="Path to a .pt file to use instead of the default weight search")
     return parser.parse_args()
 
 
@@ -409,13 +418,16 @@ def parse_raw_detections(result):
     return dets
 
 
-def draw_label(img, text, x, y, color, scale=0.55, thickness=1):
-    """Label on a filled background above (x, y); moves inside the box near the top edge."""
+def draw_label(img, text, x, y, color, scale=0.55, thickness=1, min_top=26):
+    """
+    Label on a filled background above (x, y). Near the top edge it moves inside the box,
+    below the camera title strip (min_top), so the title never covers it.
+    """
     (tw, th), base = cv2.getTextSize(text, FONT, scale, thickness)
     pad = 4
     top = y - th - base - 2 * pad
-    if top < 0:
-        top = y + 2
+    if top < min_top:
+        top = max(y + 2, min_top)
     x = max(0, min(x, img.shape[1] - tw - 2 * pad))
     cv2.rectangle(img, (x, top), (x + tw + 2 * pad, top + th + base + 2 * pad), color, -1)
     luminance = 0.114 * color[0] + 0.587 * color[1] + 0.299 * color[2]
@@ -503,7 +515,7 @@ def main():
     print("MULTIMODAL PROSTHETIC VISION - HEAD PICKS, PALM CONFIRMS")
     print("=" * 65)
 
-    model_weights, is_custom = pick_weights()
+    model_weights, is_custom = pick_weights(args.weights)
     if is_custom:
         print(f"[INFO] Loading custom weights: '{os.path.relpath(model_weights, SCRIPT_DIR)}'")
         model = YOLO(model_weights)

@@ -23,3 +23,6 @@ yolov8n.pt
 # Local downloader output and editor scratch file
 /images/
 /tempCodeRunnerFile.py
+
+# Local thesis dataset
+dataset_thesis/

@@ -1,5 +1,23 @@
 # Project notes
 
+## 2026-12-02 — Dataset tools and baseline models
+
+Merged the latest computer vision updates from `feat/multi-object-disambiguation` (`97ec097c`) into the dual-camera integration. The existing detector, trained weights, Pixabay downloader, and labeled datasets are preserved.
+
+- The thesis dataset still has 10 classes. Fork and spoon now share the utensil class, and bath pouf has its own class. Both legacy fork and spoon detections map to the same grip and agree across cameras. The bath pouf servo angle is provisional.
+- Added tools for sourcing, capturing, labeling, reviewing, building, auditing, and evaluating the thesis dataset. Fixed the Roboflow import and count paths for this checkout and corrected how the evaluator finds labels. Raw Pixabay downloads and generated thesis data stay in separate folders.
+- Added the YOLO26n and YOLO26s thesis baseline checkpoints. Choose either with `--weights` using the commands in [the camera README](disambiguation/README.md). The existing combined detector remains the default.
+
+### Verification
+
+- All 9 pipeline test suites passed. The changed Python files compiled, and the live-camera help command showed the new weight option.
+- All 10 Git LFS weight files matched their recorded hashes and sizes. Both baselines and the existing combined detector loaded and ran CPU inference on a synthetic frame. The baseline class order matched the dataset tools.
+- A temporary sample passed the dataset import, source count, label export, and evaluation label-loading checks.
+
+### Remaining checks
+
+Run a live two-camera test and measure the bath pouf grip angle. Full dataset builds and accuracy comparisons still need the source images, annotations, and held-out samples. No training was run.
+
 ## 2026-12-02 — Dual-camera integration
 
 Merged main (`eef1e212`) with `feat/multi-object-disambiguation` (`cf2ac345`). The dual-camera pipeline and its test harness are in `disambiguation/`. The merge also includes the Pixabay downloader and dataset cleanup from main. The model weights and class list are unchanged.

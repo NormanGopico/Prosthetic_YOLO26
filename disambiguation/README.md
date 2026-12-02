@@ -34,6 +34,18 @@ python disambiguation/test_live_camera.py --head 1 --palm 2
 ```
 
 ### Weights Behavior
+
+Use `--weights` to select either thesis baseline. From the repository root:
+
+```powershell
+python disambiguation/test_live_camera.py --weights runs/detect/v1_baseline_yolo26n/weights/best.pt
+python disambiguation/test_live_camera.py --weights runs/detect/v1_baseline_yolo26s/weights/best.pt
+```
+
+The baselines use the updated thesis class order, including `utensil` and `bath_pouf`.
+The default search still starts with the existing combined detector for compatibility.
+Its separate fork and spoon labels both map to the utensil grip.
+
 `test_live_camera.py` automatically searches for custom weights in this order:
 1. `<repo_root>/runs/detect/combined_yolo26n/weights/best.pt`
 2. `disambiguation/best.pt`

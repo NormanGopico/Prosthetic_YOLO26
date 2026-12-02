@@ -31,10 +31,10 @@ import numpy as np
 # retrained model with a different class order cannot silently send the wrong grip.
 #
 # Grip 0: STANDBY / NONE (conf < 0.80, no object, or cameras do not agree yet)
-# Grip 1: POWER_SPHERE       - Apple / round fruit / spherical lid
+# Grip 1: POWER_SPHERE       - Apple, Bath pouf
 # Grip 2: PARALLEL_EXTENSION - Book, Smartphone
 # Grip 3: MEDIUM_WRAP        - Bottle, Can
-# Grip 4: TRIPOD_GRASP       - Fork, Spoon, Pencil
+# Grip 4: TRIPOD_GRASP       - Utensil (spoon or fork, one object), Pencil
 # Grip 5: LATERAL_PINCH      - Keys, Wallet
 
 GRIP_SPECS = {
@@ -44,22 +44,22 @@ GRIP_SPECS = {
     "can":        {"name": "Can",        "grip_id": 3, "grip_type": "MEDIUM_WRAP",        "servo_angle": 110},
     "book":       {"name": "Book",       "grip_id": 2, "grip_type": "PARALLEL_EXTENSION", "servo_angle": 55},
     "smartphone": {"name": "Smartphone", "grip_id": 2, "grip_type": "PARALLEL_EXTENSION", "servo_angle": 50},
-    "fork":       {"name": "Fork",       "grip_id": 4, "grip_type": "TRIPOD_GRASP",       "servo_angle": 35},
-    "spoon":      {"name": "Spoon",      "grip_id": 4, "grip_type": "TRIPOD_GRASP",       "servo_angle": 35},
+    "utensil":    {"name": "Spoon/Fork", "grip_id": 4, "grip_type": "TRIPOD_GRASP",       "servo_angle": 35},
     "pencil":     {"name": "Pencil",     "grip_id": 4, "grip_type": "TRIPOD_GRASP",       "servo_angle": 40},
     "apple":      {"name": "Apple",      "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115},
+    # servo_angle 115 for the bath pouf is a placeholder (not measured)
+    "bath pouf":  {"name": "Bath Pouf",  "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115},
 }
 
-# Class order of the combined YOLO26n model
-# (Prosthetic_YOLO26-main/dataset_combined/data.yaml). Used as the default
-# mapping and for the [0-9] mock keys. The live script re-binds the mapping
-# to model.names after loading the weights.
+# Class order of the group's 10-class dataset (dataset_thesis data.yaml). Used as
+# the default mapping and for the [0-9] mock keys. The live script re-binds the
+# mapping to model.names after loading the weights.
 MODEL_CLASS_ORDER = ["key", "wallet", "bottle", "can", "book",
-                     "smartphone", "fork", "spoon", "pencil", "apple"]
+                     "smartphone", "utensil", "pencil", "apple", "bath_pouf"]
 
-# Other spellings that mean the same object. "cell phone" is the COCO name used
-# by the yolov8n.pt placeholder, so the placeholder can still drive a demo for
-# apple / book / bottle / fork / spoon / phone.
+# Other spellings that mean the same object. They also let the COCO stand-in
+# ("cell phone", "fork", "spoon") and Keith's weights drive the new object list.
+# Orange is deliberately absent: "round fruit" in the thesis means apple only.
 CLASS_NAME_ALIASES = {
     "keys": "key",
     "car key": "key",
@@ -67,6 +67,15 @@ CLASS_NAME_ALIASES = {
     "cellphone": "smartphone",
     "phone": "smartphone",
     "mobile phone": "smartphone",
+    "tablet": "smartphone",
+    "tablet computer": "smartphone",
+    "ipad": "smartphone",
+    "fork": "utensil",
+    "spoon": "utensil",
+    "shower puff": "bath pouf",
+    "shower pouf": "bath pouf",
+    "loofah": "bath pouf",
+    "bath sponge": "bath pouf",
 }
 
 
@@ -105,6 +114,19 @@ def build_grip_mapping(model_names):
 
 GRIP_MAPPING = {}
 
+# {class_id: class_id that stands for the object}. Several model classes can be the
+# same thesis object (COCO "fork" and "spoon" are both the utensil), so their IDs are
+# merged before the target lock, the agreement check and the held grip compare IDs.
+CANONICAL_CLASS_ID = {}
+
+
+def build_canonical_ids(mapping):
+    """Maps every class ID to the lowest ID that has the same thesis object name."""
+    first_id, canonical = {}, {}
+    for cls_id in sorted(mapping):
+        canonical[cls_id] = first_id.setdefault(mapping[cls_id]["name"], cls_id)
+    return canonical
+
 
 def configure_grip_mapping(model_names):
     """
@@ -119,6 +141,8 @@ def configure_grip_mapping(model_names):
     mapping, unmatched = build_grip_mapping(model_names)
     GRIP_MAPPING.clear()
     GRIP_MAPPING.update(mapping)
+    CANONICAL_CLASS_ID.clear()
+    CANONICAL_CLASS_ID.update(build_canonical_ids(mapping))
 
     names = model_names.values() if isinstance(model_names, dict) else model_names
     covered = {normalize_class_name(n) for n in names}
@@ -171,8 +195,11 @@ def target_name(target):
 
 
 def filter_grip_detections(detections):
-    """Keeps only detections whose class has a grip (drops e.g. COCO 'person')."""
-    return [d for d in detections if int(d[5]) in GRIP_MAPPING]
+    """
+    Keeps only detections whose class has a grip (drops e.g. COCO 'person') and
+    merges class IDs that mean the same thesis object (COCO fork / spoon).
+    """
+    return [[*d[:5], CANONICAL_CLASS_ID[int(d[5])]] for d in detections if int(d[5]) in GRIP_MAPPING]
 
 
 # ==============================================================================
@@ -458,8 +485,8 @@ def _is_confident(target, conf_threshold):
 
 def targets_agree(target_a, target_b, agree_on="class"):
     """
-    agree_on="class": same object (strict - a fork vs a spoon is a mismatch).
-    agree_on="grip" : same grip type is enough (a fork vs a spoon agrees).
+    agree_on="class": same object (strict - keys vs a wallet is a mismatch).
+    agree_on="grip" : same grip type is enough (keys vs a wallet agrees).
     Both cameras run the same model, so class IDs are directly comparable.
     """
     cls_a, cls_b = target_a.get("class_id"), target_b.get("class_id")
