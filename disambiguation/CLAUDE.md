@@ -35,7 +35,7 @@ Delimitations you must respect (the panel already rejected adding these):
 |---|---|
 | `pipeline_logic.py` | **Core logic, no camera I/O.** Keep it free of camera code so it stays unit-testable. |
 | `test_live_camera.py` | **The only live app.** The desktop's newest version (label fix) was merged in on 2 Dec 2026. |
-| `test_pipeline_logic.py` | Unit tests (9 suites). Run after **any** change to `pipeline_logic.py`; all must pass. |
+| `test_pipeline_logic.py` | Unit tests (10 suites). Run after **any** change to `pipeline_logic.py`; all must pass. |
 | `dataset_tools/` | Dataset scripts, in pipeline order: `class_map.py` (classes, fine labels, paths) · `filter_oiv_train.py` · `count_public.py` · `fetch_public.py` (LVIS/COCO + Open Images) · `import_keith.py` · `capture.py` (own photos, head + palm) · `import_own.py` · `autolabel.py` (predict / calibrate / apply) · `review.py` (check boxes by hand) · `audit.py` (contact sheets) · `build_dataset.py` · `check_leak.py` · `train.py` · `evaluate.py`. `fetch_openverse.py` was tried and dropped (too noisy). Not yet run on real own photos: capture, import_own, review, evaluate's own_test. |
 | `dataset_thesis/` | Dataset and annotation files. `own/` holds the group's photos. |
 | `archive/` | `test_live_camera_desktop.py` (the desktop's `test_live_camera-2.py`). Don't edit. |
@@ -49,7 +49,7 @@ Delimitations you must respect (the panel already rejected adding these):
 | `Prosthetic_YOLO26-main/` | Older download of the same repo, placeholders only. |
 | `benchmark_logs/`, `recordings/` | CSV logs `[l]` and MP4s `[v]`. |
 
-Run: `python test_live_camera.py` (camera picker: 1st click = head, 2nd = palm, `[n]` = no palm), or `--head 0 --palm 1` (`--palm -1` = no palm). `--weights path/to/file.pt` uses a specific model instead of the default search. In the repo, our v1 models are `runs/detect/v1_baseline_yolo26s/weights/best.pt` and `..._yolo26n/...`.
+Run: `python test_live_camera.py` (camera picker: 1st click = head, 2nd = palm, `[n]` = no palm), or `--head 0 --palm 1` (`--palm -1` = no palm). `--weights path/to/file.pt` uses a specific model instead of the default search. In the repo, our v1 models are `runs/detect/v1_baseline_yolo26s/weights/best.pt` and `..._yolo26n/...`; the default search starts with `runs/detect/v7_0_yolo26n/weights/best.pt` (v7_0, 14 classes, added 3 Dec 2026).
 
 Live keys: `[0-9]` mock-force an object · `[r]` reset + release held grip · `[m]` DUAL / SINGLE · `[c]` change cameras · `[s]` swap head/palm · `[v]` record video · `[d]` show non-thesis detections · `[l]` CSV log · `[q]` quit.
 
@@ -67,7 +67,7 @@ Grips are looked up **by class name** (`GRIP_SPECS`) and bound to the model's cl
 | smartphone | Smartphone (tablet/iPad merged) | 2 | PARALLEL_EXTENSION | 50 |
 | utensil | Spoon/Fork, **one** class | 4 | TRIPOD_GRASP | 35 |
 | pencil | Pencil (pens = hard negatives) | 4 | TRIPOD_GRASP | 40 |
-| apple | Apple ("round fruit"; oranges **not** merged) | 1 | POWER_SPHERE | 115 |
+| apple (+ orange, lemon, lime, peach in v7_0) | Round fruit. A model with several fruit kinds merges them into one object, "Round Fruit"; a model with only `apple` shows "Apple". Added 3 Dec 2026 (v7_0); confirm with the group before the paper states it. | 1 | POWER_SPHERE | 115 |
 | bath_pouf | Bath Pouf (replaces spherical lid) | 1 | POWER_SPHERE | 115 (placeholder) |
 
 - Aliases (`CLASS_NAME_ALIASES`): keys, cell phone, tablet, iPad, fork, spoon, bath pouf, shower puff, shower pouf, loofah, bath sponge.

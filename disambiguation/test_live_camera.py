@@ -3,7 +3,7 @@ Multimodal Prosthetic Hand System - Dual-Camera Computer Vision Subsystem
 De La Salle University - Thesis Project
 
 Architecture (Head Camera picks, Palm Camera confirms):
-1. Weight loader: custom combined YOLO26n weights, skips Git LFS placeholders,
+1. Weight loader: custom YOLO26n weights (v7_0 first), skips Git LFS placeholders,
    otherwise a COCO-pretrained stand-in (yolo26s.pt, then yolov8n.pt). Grips are
    bound to the loaded model's own class names (no hard-coded class IDs).
 2. Head Context Camera: YOLO + spatial disambiguation (closest to center) +
@@ -105,6 +105,9 @@ FONT = cv2.FONT_HERSHEY_SIMPLEX
 # 1. WEIGHT LOADER
 # ==============================================================================
 WEIGHT_CANDIDATES = [
+    # v7_0: yolo26n on the v7 thesis-context dataset (14 classes; orange, lemon, lime and peach
+    # are round fruit like the apple). Use --weights to try another model.
+    os.path.join(REPO_ROOT, "runs", "detect", "v7_0_yolo26n", "weights", "best.pt"),
     os.path.join(REPO_ROOT, "runs", "detect", "combined_yolo26n", "weights", "best.pt"),
     os.path.join(SCRIPT_DIR, "best.pt"),
     os.path.join(REPO_ROOT, "best.pt"),

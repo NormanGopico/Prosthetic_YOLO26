@@ -10,6 +10,7 @@ Validates:
 7.  Single-frame head + palm decision rules
 8.  Head + palm confirmation over time (confirm, hold, mismatch, release)
 9.  When the palm camera runs YOLO
+10. v7 multi-fruit model: orange, lemon, lime and peach are round fruit like the apple
 """
 
 import numpy as np
@@ -95,7 +96,8 @@ def run_tests():
         APPLE:  (1, "POWER_SPHERE", 115, "Apple"),
         POUF:   (1, "POWER_SPHERE", 115, "Bath Pouf"),
     }
-    assert len(expected) == len(MODEL_CLASS_ORDER) == len(pl.GRIP_SPECS) == 10
+    thesis_objects = {s.get("object", s["name"]) for s in pl.GRIP_SPECS.values()}
+    assert len(expected) == len(MODEL_CLASS_ORDER) == len(thesis_objects) == 10
     for cls_id, (gid, gtype, angle, name) in expected.items():
         res = resolve_grip_command(T(cls_id, 0.92))
         assert (res["grip_id"], res["grip_type"], res["servo_angle"], res["target_name"]) == (gid, gtype, angle, name), \
@@ -118,7 +120,10 @@ def run_tests():
     assert set(info["missing_objects"]) == {"Keys", "Wallet", "Can", "Pencil", "Bath Pouf"}
     assert pl.filter_grip_detections([det(0, 0.99, 320, 240), det(39, 0.9, 100, 100)]) == [det(39, 0.9, 100, 100)]
 
-    assert 49 not in GRIP_MAPPING, "orange must not get a grip (round fruit = apple only)"
+    # COCO apple (47) and orange (49) are both round fruit: one object, Power Sphere
+    assert GRIP_MAPPING[49]["grip_type"] == "POWER_SPHERE"
+    assert GRIP_MAPPING[47]["name"] == GRIP_MAPPING[49]["name"] == "Round Fruit"
+    assert pl.CANONICAL_CLASS_ID[49] == 47
 
     # COCO fork (42) and spoon (44) are one object: merged IDs, so head + palm agree
     merged = pl.filter_grip_detections([det(42, 0.9, 320, 240), det(44, 0.9, 100, 100)])
@@ -138,7 +143,8 @@ def run_tests():
         assert pl.grip_spec_for_name(alias)["name"] == "Bath Pouf", alias
     for alias in ("tablet", "iPad", "cell phone"):
         assert pl.grip_spec_for_name(alias)["name"] == "Smartphone", alias
-    assert pl.grip_spec_for_name("orange") is None and pl.grip_spec_for_name("pen") is None
+    assert pl.grip_spec_for_name("orange")["grip_type"] == "POWER_SPHERE"
+    assert pl.grip_spec_for_name("pen") is None
 
     configure_grip_mapping(MODEL_CLASS_ORDER)  # restore default
     assert pl.CANONICAL_CLASS_ID == {i: i for i in range(10)}
@@ -303,8 +309,41 @@ def run_tests():
     assert should_run_palmar_yolo(T(BOTTLE, 0.9), False, frame_index=3, scan_stride=3) is True
     print("[PASS] Test 9: Palm YOLO runs every frame when needed, strided while only scanning.")
 
+    # ------------------------------------------------------------------
+    # Test 10: v7 multi-fruit model (14 classes): five fruit kinds = one round fruit
+    # ------------------------------------------------------------------
+    v7 = ["key", "wallet", "bottle", "can", "book", "smartphone", "utensil", "pencil",
+          "apple", "bath_pouf", "orange", "lemon", "lime", "peach"]
+    info = configure_grip_mapping(dict(enumerate(v7)))
+    assert info["mapped"] == 14 and info["missing_objects"] == []
+    fruit_ids = (8, 10, 11, 12, 13)
+    for i in fruit_ids:
+        assert GRIP_MAPPING[i]["name"] == "Round Fruit" and GRIP_MAPPING[i]["grip_id"] == 1, v7[i]
+        assert pl.CANONICAL_CLASS_ID[i] == APPLE, v7[i]
+    assert GRIP_MAPPING[POUF]["name"] == "Bath Pouf" and pl.CANONICAL_CLASS_ID[POUF] == POUF
+    # Head sees an orange, palm a lemon: same thesis object, so the grip is confirmed
+    dets = pl.filter_grip_detections([det(10, 0.9, 320, 240), det(11, 0.9, 100, 100)])
+    assert [d[5] for d in dets] == [APPLE, APPLE]
+    head_orange = select_target_object(dets[:1], width, height)
+    both = arbitrate_dual_camera(head_orange, select_target_object(dets[1:], width, height), PALM_NEAR)
+    assert both["status"] == "CONFIRMED_BOTH" and both["grip_type"] == "POWER_SPHERE"
+    assert both["target_name"] == "Round Fruit"
+    # Lemon <-> lime flicker is not a switch for the head lock
+    lock = TargetLock(switch_frames=3, lost_frames=2)
+    for raw_id in (11, 12, 11, 12):
+        out = lock.update(pl.filter_grip_detections([det(raw_id, 0.9, 320, 240)]), width, height)
+    assert out["locked"] and out["class_id"] == APPLE
+    # A fruit is still a different object from the bath pouf (same grip, different object)
+    pouf = select_target_object(pl.filter_grip_detections([det(POUF, 0.9, 320, 240)]), width, height)
+    assert arbitrate_dual_camera(head_orange, pouf, PALM_NEAR)["status"] == "MISMATCH"
+    # A model with apple as its only fruit (apple-only build, v1) keeps the name "Apple"
+    info = configure_grip_mapping(MODEL_CLASS_ORDER)
+    assert GRIP_MAPPING[APPLE]["name"] == "Apple" and info["missing_objects"] == []
+    assert pl.CANONICAL_CLASS_ID == {i: i for i in range(10)}
+    print("[PASS] Test 10: v7 fruit kinds share the Power Sphere grip and count as one round fruit.")
+
     print("\n--------------------------------------------------")
-    print("ALL 9 TEST SUITES PASSED SUCCESSFULLY")
+    print("ALL 10 TEST SUITES PASSED SUCCESSFULLY")
     print("--------------------------------------------------")
 
 

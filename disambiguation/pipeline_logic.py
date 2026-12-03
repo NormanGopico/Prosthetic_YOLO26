@@ -38,11 +38,17 @@ YOLO_CONF = 0.45
 # retrained model with a different class order cannot silently send the wrong grip.
 #
 # Grip 0: STANDBY / NONE (conf < 0.80, no object, or cameras do not agree yet)
-# Grip 1: POWER_SPHERE       - Apple, Bath pouf
+# Grip 1: POWER_SPHERE       - Round fruit (apple; orange, lemon, lime, peach), Bath pouf
 # Grip 2: PARALLEL_EXTENSION - Book, Smartphone
 # Grip 3: MEDIUM_WRAP        - Bottle, Can
 # Grip 4: TRIPOD_GRASP       - Utensil (spoon or fork, one object), Pencil
 # Grip 5: LATERAL_PINCH      - Keys, Wallet
+#
+# "object" marks kinds of one thesis object. The v7 multi-fruit model detects five
+# round-fruit kinds; when a model has more than one of them they are merged into
+# one object named "Round Fruit" (see configure_grip_mapping). A model that only
+# knows "apple" (the apple-only build, v1, combined) still shows "Apple".
+ROUND_FRUIT = "Round Fruit"
 
 GRIP_SPECS = {
     "key":        {"name": "Keys",       "grip_id": 5, "grip_type": "LATERAL_PINCH",      "servo_angle": 30},
@@ -53,14 +59,18 @@ GRIP_SPECS = {
     "smartphone": {"name": "Smartphone", "grip_id": 2, "grip_type": "PARALLEL_EXTENSION", "servo_angle": 50},
     "utensil":    {"name": "Spoon/Fork", "grip_id": 4, "grip_type": "TRIPOD_GRASP",       "servo_angle": 35},
     "pencil":     {"name": "Pencil",     "grip_id": 4, "grip_type": "TRIPOD_GRASP",       "servo_angle": 40},
-    "apple":      {"name": "Apple",      "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115},
+    "apple":      {"name": "Apple",      "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115, "object": ROUND_FRUIT},
+    # The other round-fruit kinds use the apple's grip (servo_angle is a Model A placeholder)
+    "orange":     {"name": "Orange",     "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115, "object": ROUND_FRUIT},
+    "lemon":      {"name": "Lemon",      "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115, "object": ROUND_FRUIT},
+    "lime":       {"name": "Lime",       "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115, "object": ROUND_FRUIT},
+    "peach":      {"name": "Peach",      "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115, "object": ROUND_FRUIT},
     # servo_angle 115 for the bath pouf is a placeholder (not measured)
     "bath pouf":  {"name": "Bath Pouf",  "grip_id": 1, "grip_type": "POWER_SPHERE",       "servo_angle": 115},
 }
 
 # Other spellings that mean the same object. They also let the COCO stand-in
 # ("cell phone", "fork", "spoon") and Keith's weights drive the new object list.
-# Orange is deliberately absent: "round fruit" in the thesis means apple only.
 CLASS_NAME_ALIASES = {
     "keys": "key",
     "car key": "key",
@@ -140,6 +150,16 @@ def configure_grip_mapping(model_names):
         unmatched_count  - model classes with no grip (ignored by the pipeline)
     """
     mapping, unmatched = build_grip_mapping(model_names)
+    # Several kinds of one thesis object (round fruit) in the same model become one
+    # object: they share its name, so the IDs are merged below and the target lock,
+    # the head/palm agreement and the display treat an apple and an orange alike.
+    kinds = {}
+    for spec in mapping.values():
+        if "object" in spec:
+            kinds.setdefault(spec["object"], set()).add(spec["name"])
+    for spec in mapping.values():
+        if len(kinds.get(spec.get("object"), ())) > 1:
+            spec["name"] = spec["object"]
     GRIP_MAPPING.clear()
     GRIP_MAPPING.update(mapping)
     CANONICAL_CLASS_ID.clear()
@@ -147,7 +167,10 @@ def configure_grip_mapping(model_names):
 
     names = model_names.values() if isinstance(model_names, dict) else model_names
     covered = {normalize_class_name(n) for n in names}
-    missing = [GRIP_SPECS[k]["name"] for k in GRIP_SPECS if k not in covered]
+    objects = {}  # thesis object -> GRIP_SPECS keys that stand for it
+    for key, spec in GRIP_SPECS.items():
+        objects.setdefault(spec.get("object", spec["name"]), []).append(key)
+    missing = [obj for obj, keys in objects.items() if not covered.intersection(keys)]
     return {
         "mapped": len(mapping),
         "missing_objects": missing,
